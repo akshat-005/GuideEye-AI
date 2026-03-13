@@ -1,0 +1,5 @@
+R_DEF: Internal format may change without notice
+local
+id viewFinder
+layout activity_main
+string app_name
