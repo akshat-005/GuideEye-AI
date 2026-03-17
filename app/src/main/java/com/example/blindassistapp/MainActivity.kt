@@ -3,7 +3,6 @@ package com.example.blindassistapp
 import android.Manifest
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraManager
 import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
@@ -21,10 +20,11 @@ import java.util.concurrent.Executors
 import com.example.blindassistapp.detection.YoloDetector
 import com.example.blindassistapp.depth.DepthEstimator
 import com.example.blindassistapp.fusion.DistanceEstimator
+import com.example.blindassistapp.fusion.HazardAnalyzer
 import com.example.blindassistapp.fusion.NavigationAdvisor
+import com.example.blindassistapp.fusion.ObstacleTracker
 import com.example.blindassistapp.fusion.SpatialAnalyzer
 import com.example.blindassistapp.speech.VoiceFeedbackEngine
-import com.example.blindassistapp.ui.BoundingBoxOverlay
 
 class MainActivity : AppCompatActivity() {
     private lateinit var viewBinding: ActivityMainBinding
@@ -32,6 +32,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var yoloDetector: YoloDetector
     private lateinit var depthEstimator: DepthEstimator
     private lateinit var voiceFeedbackEngine: VoiceFeedbackEngine
+    private val obstacleTracker = ObstacleTracker()
 
     private val activityResultLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissions ->
@@ -52,13 +53,8 @@ class MainActivity : AppCompatActivity() {
         viewBinding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(viewBinding.root)
 
-        // Initialize YOLO
         yoloDetector = YoloDetector(this)
-        
-        // Initialize MiDaS Depth Estimator
         depthEstimator = DepthEstimator(this)
-
-        // Initialize TTS
         voiceFeedbackEngine = VoiceFeedbackEngine(this)
 
         if (allPermissionsGranted()) {
@@ -88,38 +84,64 @@ class MainActivity : AppCompatActivity() {
                 .also {
                     it.setAnalyzer(cameraExecutor) { imageProxy ->
                         val targetSize = 320
+
+                        // ── Step 1: Process camera frame ──
                         val processedBitmap = ImageProcessingUtil.processImageProxy(imageProxy, targetSize, targetSize)
 
-                        // Run YOLO Detection
-                        val detections = yoloDetector.detect(processedBitmap)
+                        // ── Step 2: YOLO Detection (filtered for nav objects) ──
+                        val detections = yoloDetector.detect(processedBitmap).toMutableList()
 
-                        // Run MiDaS Depth Estimation
+                        // ── Step 3: MiDaS Depth Estimation ──
                         val depthMap = depthEstimator.estimateDepth(processedBitmap)
 
-                        // Calculate normalized distances
+                        // ── Step 4: Calculate distances (cm) ──
+                        var globalMin = 0f
+                        var globalMax = 1f
                         if (depthMap != null) {
-                            val (globalMin, globalMax) = DistanceEstimator.getDepthRange(depthMap)
+                            val range = DistanceEstimator.getDepthRange(depthMap)
+                            globalMin = range.first
+                            globalMax = range.second
                             for (det in detections) {
-                                DistanceEstimator.calculateDistance(det, depthMap, globalMin, globalMax)
+                                DistanceEstimator.calculateDistance(det, depthMap, globalMin, globalMax, targetSize)
                             }
                         }
 
-                        // Determine spatial position
+                        // ── Step 5: Spatial + Vertical region ──
                         for (det in detections) {
                             det.spatialPosition = SpatialAnalyzer.getSpatialPosition(det.boundingBox, targetSize)
+                            det.verticalRegion = SpatialAnalyzer.getVerticalRegion(det.boundingBox, targetSize)
                         }
 
-                        // Smart Navigation: analyze entire scene and produce one instruction
-                        val navInstruction = NavigationAdvisor.analyze(detections, depthMap, targetSize)
+                        // ── Step 6: Hazard Analysis (ground + structural) ──
+                        if (depthMap != null) {
+                            val hazards = HazardAnalyzer.analyzeHazards(depthMap, globalMin, globalMax, targetSize)
+                            for (h in hazards) {
+                                if (h.spatialPosition == null) {
+                                    h.spatialPosition = SpatialAnalyzer.getSpatialPosition(h.boundingBox, targetSize)
+                                }
+                                if (h.verticalRegion == null) {
+                                    h.verticalRegion = SpatialAnalyzer.getVerticalRegion(h.boundingBox, targetSize)
+                                }
+                            }
+                            detections.addAll(hazards)
+                        }
+
+                        // ── Step 7: Obstacle tracking with memory ──
+                        val trackedObstacles = obstacleTracker.processFrame(detections)
+
+                        // ── Step 8: Predictive navigation (4-tier warnings) ──
+                        val navInstruction = NavigationAdvisor.analyze(trackedObstacles, detections, targetSize)
+
+                        // ── Step 9: Voice guidance ──
                         voiceFeedbackEngine.speakNavigation(navInstruction)
 
-                        // We must map the 320x320 bounding boxes back to the actual overlay View size.
-                        // For simplicity in this stage, we assume the preview fills the screen and we scale the boxes.
-                        val overlay = viewBinding.boundingBoxOverlay
+                        // ── Step 10: Update NavigationOverlay UI ──
+                        val overlay = viewBinding.navigationOverlay
                         val scaleX = overlay.width.toFloat() / targetSize
                         val scaleY = overlay.height.toFloat() / targetSize
 
-                        val scaledDetections = detections.map { det ->
+                        // Scale primary obstacle bbox
+                        val primaryObstacle = navInstruction.primaryObstacle?.let { det ->
                             det.copy(
                                 boundingBox = android.graphics.RectF(
                                     det.boundingBox.left * scaleX,
@@ -130,27 +152,63 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
 
-                        // Update UI on main thread
+                        // Scale remembered (not currently visible) obstacles
+                        val rememberedDets = trackedObstacles
+                            .filter { !it.isCurrentlyVisible }
+                            .mapNotNull { track ->
+                                val scaledBox = android.graphics.RectF(
+                                    track.bbox.left * scaleX,
+                                    track.bbox.top * scaleY,
+                                    track.bbox.right * scaleX,
+                                    track.bbox.bottom * scaleY
+                                )
+                                com.example.blindassistapp.detection.DetectionResult(
+                                    boundingBox = scaledBox,
+                                    text = track.label,
+                                    score = 0.5f,
+                                    distanceMeters = track.distanceCm
+                                )
+                            }
+
+                        // Zone clearance (0 = blocked, 1 = clear)
+                        val clearThreshold = 150f
+                        val leftDist = trackedObstacles
+                            .filter { it.zone == SpatialAnalyzer.Position.LEFT }
+                            .minByOrNull { it.distanceCm }?.distanceCm ?: Float.MAX_VALUE
+                        val centerDist = trackedObstacles
+                            .filter { it.zone == SpatialAnalyzer.Position.CENTER }
+                            .minByOrNull { it.distanceCm }?.distanceCm ?: Float.MAX_VALUE
+                        val rightDist = trackedObstacles
+                            .filter { it.zone == SpatialAnalyzer.Position.RIGHT }
+                            .minByOrNull { it.distanceCm }?.distanceCm ?: Float.MAX_VALUE
+
+                        val hasGroundHazard = detections.any {
+                            it.text.contains("ground hazard", true) ||
+                            it.text.contains("wall", true)
+                        }
+
                         runOnUiThread {
-                            overlay.setResults(scaledDetections)
+                            overlay.update(
+                                navInstruction,
+                                primaryObstacle,
+                                (leftDist / clearThreshold).coerceIn(0f, 1f),
+                                (centerDist / clearThreshold).coerceIn(0f, 1f),
+                                (rightDist / clearThreshold).coerceIn(0f, 1f),
+                                hasGroundHazard,
+                                rememberedDets
+                            )
                         }
 
                         imageProxy.close()
                     }
                 }
 
-            // Prefer ultra-wide rear camera, fallback to default rear
+            // Prefer ultra-wide rear camera
             val cameraSelector = getUltraWideCameraSelector(cameraProvider)
 
             try {
-                // Unbind use cases before rebinding
                 cameraProvider.unbindAll()
-
-                // Bind use cases to camera
-                cameraProvider.bindToLifecycle(
-                    this, cameraSelector, preview, imageAnalyzer
-                )
-
+                cameraProvider.bindToLifecycle(this, cameraSelector, preview, imageAnalyzer)
             } catch(exc: Exception) {
                 Log.e("BlindAssistApp", "Use case binding failed", exc)
             }
@@ -168,17 +226,14 @@ class MainActivity : AppCompatActivity() {
             for (info in cameraInfos) {
                 val camera2Info = Camera2CameraInfo.from(info)
                 val lensFacing = camera2Info.getCameraCharacteristic(CameraCharacteristics.LENS_FACING)
-                
-                // Only consider rear-facing cameras
                 if (lensFacing != CameraCharacteristics.LENS_FACING_BACK) continue
 
                 val focalLengths = camera2Info.getCameraCharacteristic(
                     CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS
                 )
-
                 if (focalLengths != null && focalLengths.isNotEmpty()) {
                     val minFocal = focalLengths.min()
-                    Log.d("BlindAssistApp", "Rear camera found: focal=${minFocal}mm, id=${camera2Info.cameraId}")
+                    Log.d("BlindAssistApp", "Rear camera: focal=${minFocal}mm, id=${camera2Info.cameraId}")
                     if (minFocal < shortestFocalLength) {
                         shortestFocalLength = minFocal
                         widestCamera = info
@@ -187,16 +242,14 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (widestCamera != null) {
-                Log.d("BlindAssistApp", "Selected ultra-wide camera: focal=${shortestFocalLength}mm")
+                Log.d("BlindAssistApp", "Selected ultra-wide: focal=${shortestFocalLength}mm")
                 return CameraSelector.Builder()
                     .addCameraFilter { cameras -> cameras.filter { it == widestCamera } }
                     .build()
             }
         } catch (e: Exception) {
-            Log.w("BlindAssistApp", "Ultra-wide selection failed, using default", e)
+            Log.w("BlindAssistApp", "Ultra-wide selection failed", e)
         }
-
-        Log.d("BlindAssistApp", "No ultra-wide found, using default rear camera")
         return CameraSelector.DEFAULT_BACK_CAMERA
     }
 
@@ -213,7 +266,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private val REQUIRED_PERMISSIONS = mutableListOf(
             Manifest.permission.CAMERA
-        ).apply {
-        }.toTypedArray()
+        ).apply { }.toTypedArray()
     }
 }

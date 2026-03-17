@@ -3174,7 +3174,6 @@ id bounce
 id bounceBoth
 id bounceEnd
 id bounceStart
-id boundingBoxOverlay
 id buttonPanel
 id cache_measures
 id callMeasure
@@ -3381,6 +3380,7 @@ id mtrl_picker_text_input_range_start
 id mtrl_picker_title_text
 id mtrl_view_tag_bottom_padding
 id multiply
+id navigationOverlay
 id navigation_bar_item_active_indicator_view
 id navigation_bar_item_icon_container
 id navigation_bar_item_icon_view

@@ -15,8 +15,8 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <com.example.blindassistapp.ui.BoundingBoxOverlay
-        android:id="@+id/boundingBoxOverlay"
+    <com.example.blindassistapp.ui.NavigationOverlay
+        android:id="@+id/navigationOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         app:layout_constraintBottom_toBottomOf="parent"

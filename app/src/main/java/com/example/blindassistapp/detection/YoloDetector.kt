@@ -21,6 +21,20 @@ class YoloDetector(context: Context) {
     private val CONFIDENCE_THRESHOLD = 0.25f
     private val IOU_THRESHOLD = 0.45f
 
+    // Minimum bounding box area as fraction of image (ignore tiny detections)
+    private val MIN_BOX_AREA_FRACTION = 0.03f
+
+    // Navigation-relevant object classes only
+    private val NAVIGATION_WHITELIST = setOf(
+        "person", "bicycle", "car", "motorcycle", "bus", "truck",
+        "bench", "cat", "dog",
+        "backpack", "suitcase",
+        "bottle", "cup",
+        "chair", "couch", "potted plant", "bed",
+        "dining table", "toilet", "tv", "laptop",
+        "refrigerator", "book", "clock", "vase"
+    )
+
     init {
         try {
             // Always copy fresh to ensure latest model is used
@@ -87,11 +101,18 @@ class YoloDetector(context: Context) {
 
             val detections = postprocess(output2D)
 
+            // Filter: only navigation-relevant objects, and minimum box size
+            val imageArea = (INPUT_SIZE * INPUT_SIZE).toFloat()
+            val filtered = detections.filter { det ->
+                val boxArea = (det.boundingBox.width() * det.boundingBox.height())
+                det.text in NAVIGATION_WHITELIST && (boxArea / imageArea) >= MIN_BOX_AREA_FRACTION
+            }
+
             inputTensor.close()
             results.close()
 
-            Log.d("YoloDetector", "Detections found: ${detections.size}")
-            return detections
+            Log.d("YoloDetector", "Detections: ${detections.size} raw, ${filtered.size} after filtering")
+            return filtered
 
         } catch (e: Exception) {
             Log.e("YoloDetector", "Detection failed", e)

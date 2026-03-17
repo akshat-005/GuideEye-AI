@@ -2,5 +2,9 @@
     {
         "merged": "com.example.blindassistapp-mergeDebugResources-36:/layout/activity_main.xml",
         "source": "com.example.blindassistapp-main-39:/layout/activity_main.xml"
+    },
+    {
+        "merged": "C:\\Users\\aksha\\.gradle\\daemon\\8.7\\com.example.blindassistapp-mergeDebugResources-36:\\layout\\activity_main.xml",
+        "source": "C:\\Users\\aksha\\.gradle\\daemon\\8.7\\com.example.blindassistapp-main-39:\\layout\\activity_main.xml"
     }
 ]

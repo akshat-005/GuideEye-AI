@@ -1,160 +1,173 @@
 package com.example.blindassistapp.fusion
 
+import android.util.Log
 import com.example.blindassistapp.detection.DetectionResult
+import com.example.blindassistapp.detection.VerticalRegion
 
 /**
- * Analyzes the full scene (all detections + depth map) and produces
- * a single, calm, actionable navigation instruction for the user.
+ * Predictive navigation advisor with 4-tier distance-based warnings.
+ * Uses tracked obstacles (including remembered ones from memory) for decisions.
+ *
+ * Tiers:
+ *   MONITOR  (>200cm) → Store silently, no voice
+ *   ANNOUNCE (100-200cm) → "Chair ahead, 150 centimeters"
+ *   GUIDE    (50-100cm) → "Chair ahead at 60cm. Move slightly right"
+ *   EMERGENCY (<50cm)  → "Stop. Obstacle very close"
+ *
+ * Ground hazards within 100cm always get EMERGENCY tier.
  */
 object NavigationAdvisor {
 
-    // Distance threshold: objects closer than this are "obstacles"
-    private const val CLOSE_THRESHOLD = 1.5f   // meters
-    private const val DANGER_THRESHOLD = 0.8f  // meters — very close, urgent
+    // Distance tier thresholds in cm
+    private const val MONITOR_CM = 200f
+    private const val ANNOUNCE_CM = 100f
+    private const val GUIDE_CM = 50f
+    private const val EMERGENCY_CM = 50f
+
+    // Ground hazard emergency distance
+    private const val GROUND_HAZARD_EMERGENCY_CM = 100f
 
     data class NavigationInstruction(
         val message: String,
-        val urgency: Urgency
+        val urgency: Urgency,
+        val primaryObstacle: DetectionResult? = null,
+        val tier: WarningTier = WarningTier.MONITOR
     )
 
-    enum class Urgency {
-        CALM,      // Path is clear
-        ALERT,     // Obstacle nearby, suggest direction
-        URGENT     // Very close obstacle, stop or change direction immediately
-    }
+    enum class Urgency { CALM, ALERT, URGENT }
+
+    enum class WarningTier { MONITOR, ANNOUNCE, GUIDE, EMERGENCY }
 
     fun analyze(
-        detections: List<DetectionResult>,
-        depthMap: Array<FloatArray>?,
-        imageWidth: Int
+        trackedObstacles: List<ObstacleTracker.TrackedObstacle>,
+        currentDetections: List<DetectionResult>,
+        imageWidth: Int = 320
     ): NavigationInstruction {
 
-        if (depthMap == null) {
-            return NavigationInstruction("Scanning surroundings", Urgency.CALM)
+        // Combine all known obstacles (tracked includes remembered ones)
+        // Use tracked for distance & zone, but find matching DetectionResult for UI
+
+        // 1. Check for GROUND HAZARDS first (highest priority)
+        val groundHazards = currentDetections.filter {
+            it.verticalRegion == VerticalRegion.BOTTOM &&
+            it.distanceMeters != null &&
+            it.distanceMeters!! < GROUND_HAZARD_EMERGENCY_CM
+        }
+        if (groundHazards.isNotEmpty()) {
+            val closest = groundHazards.minByOrNull { it.distanceMeters!! }!!
+            val distInt = closest.distanceMeters!!.toInt()
+            return NavigationInstruction(
+                "Caution. ${closest.text} on the ground, ${distInt} centimeters",
+                Urgency.URGENT,
+                closest,
+                WarningTier.EMERGENCY
+            )
         }
 
-        // 1. Analyze zone clearance using the depth map directly
-        //    Divide the frame into LEFT, CENTER, RIGHT vertical thirds.
-        //    Sample the bottom half of each zone (floor-level obstacles matter most).
-        val thirdWidth = imageWidth / 3
-        val halfHeight = depthMap.size / 2
+        // 2. Group tracked obstacles by zone
+        val leftTracks = trackedObstacles.filter { it.zone == SpatialAnalyzer.Position.LEFT }
+        val centerTracks = trackedObstacles.filter { it.zone == SpatialAnalyzer.Position.CENTER }
+        val rightTracks = trackedObstacles.filter { it.zone == SpatialAnalyzer.Position.RIGHT }
 
-        val leftClearance = averageDepth(depthMap, 0, thirdWidth, halfHeight, depthMap.size)
-        val centerClearance = averageDepth(depthMap, thirdWidth, 2 * thirdWidth, halfHeight, depthMap.size)
-        val rightClearance = averageDepth(depthMap, 2 * thirdWidth, imageWidth.coerceAtMost(depthMap[0].size), halfHeight, depthMap.size)
+        val closestLeft = leftTracks.minByOrNull { it.distanceCm }
+        val closestCenter = centerTracks.minByOrNull { it.distanceCm }
+        val closestRight = rightTracks.minByOrNull { it.distanceCm }
 
-        // Higher disparity = closer object. So lower average = more clear.
-        // But after normalization in DistanceEstimator, we work with raw disparity here.
-        // Let's use the detection results for obstacle awareness instead.
+        val leftDist = closestLeft?.distanceCm ?: Float.MAX_VALUE
+        val centerDist = closestCenter?.distanceCm ?: Float.MAX_VALUE
+        val rightDist = closestRight?.distanceCm ?: Float.MAX_VALUE
 
-        // 2. Find obstacles (close detections)
-        val closeObstacles = detections.filter { 
-            it.distanceMeters != null && it.distanceMeters!! < CLOSE_THRESHOLD 
-        }.sortedBy { it.distanceMeters }
+        // Find absolute closest across all zones
+        val absoluteClosest = trackedObstacles.minByOrNull { it.distanceCm }
+        val absoluteClosestDist = absoluteClosest?.distanceCm ?: Float.MAX_VALUE
 
-        val dangerObstacles = closeObstacles.filter {
-            it.distanceMeters != null && it.distanceMeters!! < DANGER_THRESHOLD
+        // Find matching DetectionResult for UI highlighting
+        val primaryDet = if (absoluteClosest != null) {
+            currentDetections.find { it.trackingId == absoluteClosest.id }
+                ?: currentDetections.find { it.text == absoluteClosest.label && it.spatialPosition == absoluteClosest.zone }
+        } else null
+
+        Log.d("NavAdvisor", "Zones L=${leftDist.toInt()} C=${centerDist.toInt()} R=${rightDist.toInt()} | Tracked=${trackedObstacles.size}")
+
+        // 3. EMERGENCY tier: any obstacle <50cm
+        if (absoluteClosestDist < EMERGENCY_CM) {
+            val label = absoluteClosest!!.label
+            val distInt = absoluteClosestDist.toInt()
+            val zoneStr = when (absoluteClosest.zone) {
+                SpatialAnalyzer.Position.LEFT -> "on your left"
+                SpatialAnalyzer.Position.RIGHT -> "on your right"
+                SpatialAnalyzer.Position.CENTER -> "directly ahead"
+            }
+            return NavigationInstruction(
+                "Stop. ${label} very close, ${distInt} centimeters ${zoneStr}",
+                Urgency.URGENT,
+                primaryDet,
+                WarningTier.EMERGENCY
+            )
         }
 
-        // 3. Generate navigation instruction
-        if (dangerObstacles.isNotEmpty()) {
-            // URGENT: Very close obstacle
-            val obstacle = dangerObstacles[0]
-            val pos = obstacle.spatialPosition?.name?.lowercase() ?: "ahead"
-            val dist = "%.1f".format(obstacle.distanceMeters)
-            
-            return when (obstacle.spatialPosition) {
-                SpatialAnalyzer.Position.LEFT -> NavigationInstruction(
-                    "${obstacle.text} very close on your left, move right",
-                    Urgency.URGENT
+        // 4. GUIDE tier: center blocked between 50-100cm, give direction
+        if (centerDist < ANNOUNCE_CM) {
+            val label = closestCenter!!.label
+            val distInt = centerDist.toInt()
+
+            val direction = findClearDirection(leftDist, rightDist)
+
+            return if (centerDist < GUIDE_CM + 50) {
+                // Close enough to guide around
+                NavigationInstruction(
+                    "${label} ahead at ${distInt} centimeters. ${direction}",
+                    Urgency.ALERT,
+                    primaryDet ?: currentDetections.find { it.text == label },
+                    WarningTier.GUIDE
                 )
-                SpatialAnalyzer.Position.RIGHT -> NavigationInstruction(
-                    "${obstacle.text} very close on your right, move left",
-                    Urgency.URGENT
-                )
-                else -> NavigationInstruction(
-                    "${obstacle.text} directly ahead at ${dist} meters, please stop",
-                    Urgency.URGENT
+            } else {
+                // ANNOUNCE tier: 100-200cm, just mention it
+                NavigationInstruction(
+                    "${label} ahead, ${distInt} centimeters",
+                    Urgency.ALERT,
+                    primaryDet ?: currentDetections.find { it.text == label },
+                    WarningTier.ANNOUNCE
                 )
             }
         }
 
-        if (closeObstacles.isNotEmpty()) {
-            // ALERT: Obstacle nearby but not dangerously close
-            val obstacle = closeObstacles[0]
-            val dist = "%.1f".format(obstacle.distanceMeters)
-
-            // Find the clearest direction to suggest
-            val clearDirection = findClearDirection(detections, leftClearance, centerClearance, rightClearance)
-
-            return when (obstacle.spatialPosition) {
-                SpatialAnalyzer.Position.LEFT -> NavigationInstruction(
-                    "${obstacle.text} on your left at ${dist} meters. $clearDirection",
-                    Urgency.ALERT
-                )
-                SpatialAnalyzer.Position.RIGHT -> NavigationInstruction(
-                    "${obstacle.text} on your right at ${dist} meters. $clearDirection",
-                    Urgency.ALERT
-                )
-                else -> NavigationInstruction(
-                    "${obstacle.text} ahead at ${dist} meters. $clearDirection",
-                    Urgency.ALERT
-                )
-            }
+        // 5. Check sides for close obstacles to mention
+        if (leftDist < ANNOUNCE_CM) {
+            val distInt = leftDist.toInt()
+            return NavigationInstruction(
+                "Move forward. ${closestLeft!!.label} on your left, ${distInt} centimeters",
+                Urgency.CALM,
+                primaryDet,
+                WarningTier.ANNOUNCE
+            )
+        }
+        if (rightDist < ANNOUNCE_CM) {
+            val distInt = rightDist.toInt()
+            return NavigationInstruction(
+                "Move forward. ${closestRight!!.label} on your right, ${distInt} centimeters",
+                Urgency.CALM,
+                primaryDet,
+                WarningTier.ANNOUNCE
+            )
         }
 
-        // CALM: No close obstacles
-        return NavigationInstruction("Path is clear ahead", Urgency.CALM)
+        // 6. PATH CLEAR
+        return NavigationInstruction("Path clear. Move forward", Urgency.CALM, tier = WarningTier.MONITOR)
     }
 
-    private fun averageDepth(depthMap: Array<FloatArray>, startX: Int, endX: Int, startY: Int, endY: Int): Float {
-        var sum = 0f
-        var count = 0
-        val safeEndX = endX.coerceAtMost(depthMap[0].size)
-        val safeEndY = endY.coerceAtMost(depthMap.size)
-        
-        // Sample every 4th pixel for performance
-        var y = startY
-        while (y < safeEndY) {
-            var x = startX
-            while (x < safeEndX) {
-                sum += depthMap[y][x]
-                count++
-                x += 4
-            }
-            y += 4
-        }
-        return if (count > 0) sum / count else 0f
-    }
-
-    private fun findClearDirection(
-        detections: List<DetectionResult>,
-        leftClearance: Float,
-        centerClearance: Float,
-        rightClearance: Float
-    ): String {
-        // Check which zones have no close obstacles
-        val leftBlocked = detections.any { 
-            it.spatialPosition == SpatialAnalyzer.Position.LEFT && 
-            it.distanceMeters != null && it.distanceMeters!! < CLOSE_THRESHOLD 
-        }
-        val centerBlocked = detections.any { 
-            it.spatialPosition == SpatialAnalyzer.Position.CENTER && 
-            it.distanceMeters != null && it.distanceMeters!! < CLOSE_THRESHOLD 
-        }
-        val rightBlocked = detections.any { 
-            it.spatialPosition == SpatialAnalyzer.Position.RIGHT && 
-            it.distanceMeters != null && it.distanceMeters!! < CLOSE_THRESHOLD 
-        }
+    private fun findClearDirection(leftDist: Float, rightDist: Float): String {
+        val leftClear = leftDist > ANNOUNCE_CM
+        val rightClear = rightDist > ANNOUNCE_CM
 
         return when {
-            !centerBlocked -> "You can continue straight"
-            !leftBlocked && !rightBlocked -> {
-                // Both sides clear, suggest the one with more clearance
-                if (leftClearance < rightClearance) "Move to your right" else "Move to your left"
+            leftClear && rightClear -> {
+                if (leftDist > rightDist) "Move slightly left" else "Move slightly right"
             }
-            !leftBlocked -> "Move to your left"
-            !rightBlocked -> "Move to your right"
+            leftClear -> "Move slightly left"
+            rightClear -> "Move slightly right"
+            leftDist > rightDist -> "Slowly move left"
+            rightDist > leftDist -> "Slowly move right"
             else -> "Please stop, obstacles all around"
         }
     }

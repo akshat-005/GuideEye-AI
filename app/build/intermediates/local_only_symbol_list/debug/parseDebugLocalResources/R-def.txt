@@ -1,6 +1,6 @@
 R_DEF: Internal format may change without notice
 local
-id boundingBoxOverlay
+id navigationOverlay
 id viewFinder
 layout activity_main
 string app_name

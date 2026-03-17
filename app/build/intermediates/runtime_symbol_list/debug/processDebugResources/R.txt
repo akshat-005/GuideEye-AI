@@ -3173,7 +3173,6 @@ int id bounce 0x7f08005e
 int id bounceBoth 0x7f08005f
 int id bounceEnd 0x7f080060
 int id bounceStart 0x7f080061
-int id boundingBoxOverlay 0x7f0801f6
 int id buttonPanel 0x7f080062
 int id cache_measures 0x7f080063
 int id callMeasure 0x7f080064
@@ -3380,6 +3379,7 @@ int id mtrl_picker_text_input_range_start 0x7f08012c
 int id mtrl_picker_title_text 0x7f08012d
 int id mtrl_view_tag_bottom_padding 0x7f08012e
 int id multiply 0x7f08012f
+int id navigationOverlay 0x7f0801f7
 int id navigation_bar_item_active_indicator_view 0x7f080130
 int id navigation_bar_item_icon_container 0x7f080131
 int id navigation_bar_item_icon_view 0x7f080132

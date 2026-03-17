@@ -6,18 +6,25 @@ import android.util.Log
 import com.example.blindassistapp.fusion.NavigationAdvisor
 import java.util.Locale
 
+/**
+ * Calm, patient voice guidance engine — like Google Maps lady.
+ * Speaks navigation instructions with urgency-aware timing.
+ * Won't repeat the same instruction unless the situation changes.
+ */
 class VoiceFeedbackEngine(context: Context) : TextToSpeech.OnInitListener {
 
     private var tts: TextToSpeech? = null
     private var isInitialized = false
 
-    // Cooldown between announcements
+    // Cooldowns
     private var lastSpokenTime = 0L
     private val NORMAL_COOLDOWN_MS = 4000L
     private val URGENT_COOLDOWN_MS = 2000L
+    private val CALM_REASSURE_MS = 8000L  // "Path clear" every 8 secs
 
-    // Track last message to avoid repeating the same thing
+    // Track last spoken message to avoid repetition
     private var lastMessage = ""
+    private var lastUrgency = NavigationAdvisor.Urgency.CALM
 
     init {
         tts = TextToSpeech(context, this)
@@ -30,45 +37,53 @@ class VoiceFeedbackEngine(context: Context) : TextToSpeech.OnInitListener {
                 Log.e("VoiceFeedback", "Language not supported")
             } else {
                 isInitialized = true
-                
-                // Set a calm, slightly slower speech rate (like Google Maps)
+                // Calm, slightly slow pace — like Google Maps
                 tts?.setSpeechRate(0.85f)
                 tts?.setPitch(1.0f)
-                
-                Log.d("VoiceFeedback", "TTS initialized successfully")
+                Log.d("VoiceFeedback", "TTS initialized, calm mode")
             }
         }
     }
 
-    /**
-     * Speaks a navigation instruction with urgency-aware timing and tone.
-     */
     fun speakNavigation(instruction: NavigationAdvisor.NavigationInstruction) {
         if (!isInitialized) return
 
         val currentTime = System.currentTimeMillis()
+        val timeSinceLast = currentTime - lastSpokenTime
+        val isNewMessage = instruction.message != lastMessage
+        val urgencyChanged = instruction.urgency != lastUrgency
+
+        // Determine cooldown based on urgency
         val cooldown = when (instruction.urgency) {
             NavigationAdvisor.Urgency.URGENT -> URGENT_COOLDOWN_MS
             NavigationAdvisor.Urgency.ALERT -> NORMAL_COOLDOWN_MS
-            NavigationAdvisor.Urgency.CALM -> NORMAL_COOLDOWN_MS + 1000L // extra pause for calm messages
+            NavigationAdvisor.Urgency.CALM -> CALM_REASSURE_MS
         }
 
-        // Don't repeat the exact same message unless enough time has passed
-        val isNewMessage = instruction.message != lastMessage
+        val shouldSpeak = when {
+            // Always speak urgent messages if enough time passed
+            instruction.urgency == NavigationAdvisor.Urgency.URGENT && timeSinceLast >= URGENT_COOLDOWN_MS -> true
+            // Speak if situation changed (new message or urgency changed)
+            (isNewMessage || urgencyChanged) && timeSinceLast >= URGENT_COOLDOWN_MS -> true
+            // Normal cooldown for same message
+            timeSinceLast >= cooldown -> true
+            else -> false
+        }
 
-        if (currentTime - lastSpokenTime >= cooldown || (isNewMessage && currentTime - lastSpokenTime >= URGENT_COOLDOWN_MS)) {
-            // Adjust speech rate based on urgency
+        if (shouldSpeak) {
+            // Set speech rate based on urgency
             when (instruction.urgency) {
-                NavigationAdvisor.Urgency.URGENT -> tts?.setSpeechRate(0.95f)  // slightly faster for urgency
-                NavigationAdvisor.Urgency.ALERT -> tts?.setSpeechRate(0.85f)   // normal calm pace
-                NavigationAdvisor.Urgency.CALM -> tts?.setSpeechRate(0.80f)    // relaxed pace
+                NavigationAdvisor.Urgency.URGENT -> tts?.setSpeechRate(0.95f)
+                NavigationAdvisor.Urgency.ALERT -> tts?.setSpeechRate(0.85f)
+                NavigationAdvisor.Urgency.CALM -> tts?.setSpeechRate(0.80f)
             }
 
             tts?.speak(instruction.message, TextToSpeech.QUEUE_FLUSH, null, "nav_${currentTime}")
             lastSpokenTime = currentTime
             lastMessage = instruction.message
-            
-            Log.d("VoiceFeedback", "Speaking [${instruction.urgency}]: ${instruction.message}")
+            lastUrgency = instruction.urgency
+
+            Log.d("VoiceFeedback", "[${instruction.urgency}] ${instruction.message}")
         }
     }
 

@@ -11,7 +11,7 @@ import androidx.constraintlayout.widget.ConstraintLayout;
 import androidx.viewbinding.ViewBinding;
 import androidx.viewbinding.ViewBindings;
 import com.example.blindassistapp.R;
-import com.example.blindassistapp.ui.BoundingBoxOverlay;
+import com.example.blindassistapp.ui.NavigationOverlay;
 import java.lang.NullPointerException;
 import java.lang.Override;
 import java.lang.String;
@@ -21,15 +21,15 @@ public final class ActivityMainBinding implements ViewBinding {
   private final ConstraintLayout rootView;
 
   @NonNull
-  public final BoundingBoxOverlay boundingBoxOverlay;
+  public final NavigationOverlay navigationOverlay;
 
   @NonNull
   public final PreviewView viewFinder;
 
   private ActivityMainBinding(@NonNull ConstraintLayout rootView,
-      @NonNull BoundingBoxOverlay boundingBoxOverlay, @NonNull PreviewView viewFinder) {
+      @NonNull NavigationOverlay navigationOverlay, @NonNull PreviewView viewFinder) {
     this.rootView = rootView;
-    this.boundingBoxOverlay = boundingBoxOverlay;
+    this.navigationOverlay = navigationOverlay;
     this.viewFinder = viewFinder;
   }
 
@@ -60,9 +60,9 @@ public final class ActivityMainBinding implements ViewBinding {
     // This is done to optimize the compiled bytecode for size and performance.
     int id;
     missingId: {
-      id = R.id.boundingBoxOverlay;
-      BoundingBoxOverlay boundingBoxOverlay = ViewBindings.findChildViewById(rootView, id);
-      if (boundingBoxOverlay == null) {
+      id = R.id.navigationOverlay;
+      NavigationOverlay navigationOverlay = ViewBindings.findChildViewById(rootView, id);
+      if (navigationOverlay == null) {
         break missingId;
       }
 
@@ -72,7 +72,7 @@ public final class ActivityMainBinding implements ViewBinding {
         break missingId;
       }
 
-      return new ActivityMainBinding((ConstraintLayout) rootView, boundingBoxOverlay, viewFinder);
+      return new ActivityMainBinding((ConstraintLayout) rootView, navigationOverlay, viewFinder);
     }
     String missingId = rootView.getResources().getResourceName(id);
     throw new NullPointerException("Missing required view with ID: ".concat(missingId));
